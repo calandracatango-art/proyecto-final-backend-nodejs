@@ -10,6 +10,7 @@ import authRoutes from './src/routes/auth.routes.js';
 import servicesRoutes from './src/routes/services.routes.js';
 import ordersRoutes from './src/routes/orders.routes.js';
 import teamRoutes from './src/routes/team.routes.js';
+import webhooksRoutes from './src/routes/webhooks.routes.js';
 
 // Inicializar Express
 const app = express();
@@ -30,6 +31,7 @@ app.get('/', (req, res) => {
 app.use('/api/products', productsRoutes);
 app.use('/api/services', servicesRoutes);
 app.use('/api/orders', ordersRoutes);
+app.use('/api/webhooks', webhooksRoutes);
 app.use('/auth', authRoutes);
 app.use('/api/team', teamRoutes);
 
