@@ -4,20 +4,27 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { readFileSync } from 'node:fs';
 
-// Leer credenciales privadas desde la raíz del backend
-const serviceAccount = JSON.parse(
-  readFileSync(
-    new URL('../../serviceAccountKey.json', import.meta.url),
-    'utf8'
-  )
-);
+let serviceAccount;
 
-// Inicializar Firebase Admin
+if (process.env.NODE_ENV === 'production') {
+  serviceAccount = {
+    projectId: process.env.FIREBASE_PROJECT_ID,
+    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+    privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n')
+  };
+} else {
+  serviceAccount = JSON.parse(
+    readFileSync(
+      new URL('../../serviceAccountKey.json', import.meta.url),
+      'utf8'
+    )
+  );
+}
+
 const adminApp = initializeApp({
   credential: cert(serviceAccount)
 });
 
-// Servicios administrativos
 const adminAuth = getAuth(adminApp);
 const adminDb = getFirestore(adminApp);
 

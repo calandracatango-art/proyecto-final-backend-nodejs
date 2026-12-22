@@ -15,5 +15,10 @@
     "firebase-admin": "^14.7.0",
     "jsonwebtoken": "^9.0.3",
     "mercadopago": "^3.7.0"
+  },
+  "overrides": {
+    "jwks-rsa": {
+      "jose": "^5.10.0"
+    }
   }
 }
