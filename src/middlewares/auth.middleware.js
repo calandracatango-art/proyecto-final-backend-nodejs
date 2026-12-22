@@ -1,24 +1,46 @@
-import jwt from 'jsonwebtoken';
 
-export const verifyToken = (req, res, next) => {
-  const authHeader = req.headers['authorization'];
+import { adminAuth, adminDb } from '../config/firebase-admin.js';
 
-  if (!authHeader) {
-    return res.status(401).json({ error: 'Acceso denegado. Token no proporcionado.' });
-  }
-
-  // Formato esperado: "Bearer <token>"
-  const token = authHeader.split(' ')[1];
-
-  if (!token) {
-    return res.status(401).json({ error: 'Formato de token inválido.' });
-  }
-
+export const verifyToken = async (req, res, next) => {
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded;
+    const authHeader = req.headers.authorization;
+
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        error: 'Token no proporcionado o formato inválido'
+      });
+    }
+
+    const token = authHeader.split(' ')[1];
+
+    // Verificar token emitido por Firebase Authentication
+    const decodedToken = await adminAuth.verifyIdToken(token);
+
+    // Consultar el rol directamente en Firestore
+    const userDoc = await adminDb
+      .collection('usuarios')
+      .doc(decodedToken.uid)
+      .get();
+
+    if (!userDoc.exists || userDoc.data().rol !== 'admin') {
+      return res.status(403).json({
+        error: 'No tenés permisos de administrador'
+      });
+    }
+
+    req.user = {
+      uid: decodedToken.uid,
+      email: decodedToken.email,
+      role: userDoc.data().rol
+    };
+
     next();
+
   } catch (error) {
-    return res.status(403).json({ error: 'Token inválido o expirado.' });
+    console.error('Error de autenticación:', error.message);
+
+    return res.status(401).json({
+      error: 'Token inválido o expirado'
+    });
   }
 };

@@ -1,2 +1,5 @@
 node_modules/
 .env
+# Credenciales privadas de Firebase
+serviceAccountKey.json
+*-firebase-adminsdk-*.json

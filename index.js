@@ -1,40 +1,51 @@
+// Cargar variables de entorno antes de las demás importaciones
+import 'dotenv/config';
+
 import express from 'express';
 import cors from 'cors';
-import bodyParser from 'body-parser';
-import dotenv from 'dotenv';
+
+// Importación de rutas
 import productsRoutes from './src/routes/products.routes.js';
 import authRoutes from './src/routes/auth.routes.js';
+import servicesRoutes from './src/routes/services.routes.js';
+import ordersRoutes from './src/routes/orders.routes.js';
+import teamRoutes from './src/routes/team.routes.js';
 
-// Cargar variables de entorno del archivo .env
-dotenv.config();
-
+// Inicializar Express
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middlewares globales
 app.use(cors());
-app.use(bodyParser.json());
+app.use(express.json());
 
-// Ruta de bienvenida para probar que el servidor responde
+// Ruta de bienvenida
 app.get('/', (req, res) => {
-  res.json({ message: 'API REST funcionando correctamente' });
+  res.json({
+    message: 'API REST funcionando correctamente'
+  });
 });
 
-// Rutas de productos y autenticación
+// Rutas de la API
 app.use('/api/products', productsRoutes);
+app.use('/api/services', servicesRoutes);
+app.use('/api/orders', ordersRoutes);
 app.use('/auth', authRoutes);
+app.use('/api/team', teamRoutes);
 
-// Middleware para rutas no encontradas (404)
+// Middleware para rutas inexistentes
 app.use((req, res) => {
-  res.status(404).json({ error: 'Ruta no encontrada' });
+  res.status(404).json({
+    error: 'Ruta no encontrada'
+  });
 });
 
-// Levantar el servidor en entorno local
+// Iniciar servidor en desarrollo local
 if (process.env.NODE_ENV !== 'production') {
   app.listen(PORT, () => {
     console.log(`Servidor corriendo en http://localhost:${PORT}`);
   });
 }
 
-// Exportar la app para Vercel
+// Exportar aplicación
 export default app;
