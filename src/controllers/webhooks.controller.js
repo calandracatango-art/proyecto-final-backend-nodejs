@@ -9,50 +9,47 @@ import { FieldValue } from 'firebase-admin/firestore';
 
 export const recibirNotificacionMP = async (req, res) => {
   try {
-    // 1. Obtener la firma secreta configurada en el entorno
+    // 1. Obtener la clave secreta del webhook
     const secret = process.env.MERCADOPAGO_WEBHOOK_SECRET;
 
     if (!secret) {
       console.error('Falta configurar MERCADOPAGO_WEBHOOK_SECRET');
-
       return res.status(500).json({
         error: 'Configuración del webhook incompleta'
       });
     }
 
-    // 2. Obtener los datos enviados por Mercado Pago
+    // 2. Obtener los datos de la notificación
     const xSignature = req.headers['x-signature'];
     const xRequestId = req.headers['x-request-id'];
-
-    // Mercado Pago envía el ID en data.id
     const dataId = req.query['data.id'];
 
     if (!xSignature || !xRequestId || !dataId) {
+      console.warn('Notificación incompleta recibida');
       return res.status(400).json({
         error: 'Faltan datos para validar la notificación'
       });
     }
 
-    // 3. Validar la autenticidad de la notificación
+    // 3. Validar la firma de Mercado Pago
     WebhookSignatureValidator.validate({
       xSignature,
       xRequestId,
       dataId,
-      secret,
-      toleranceSeconds: 300
+      secret
     });
 
-    // 4. Consultar la orden directamente en Mercado Pago
+    // 4. Obtener el Access Token
     const accessToken = process.env.MERCADOPAGO_ACCESS_TOKEN;
 
     if (!accessToken) {
       console.error('Falta configurar MERCADOPAGO_ACCESS_TOKEN');
-
       return res.status(500).json({
         error: 'Configuración de pagos incompleta'
       });
     }
 
+    // 5. Consultar la orden directamente en Mercado Pago
     const respuesta = await fetch(
       `https://api.mercadopago.com/v1/orders/${encodeURIComponent(dataId)}`,
       {
@@ -76,7 +73,7 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const ordenMP = await respuesta.json();
 
-    // 5. Recuperar la referencia de nuestra orden en Firestore
+    // 6. Recuperar la referencia de nuestra orden
     const referencia = ordenMP.external_reference;
 
     if (!referencia) {
@@ -99,7 +96,7 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const ordenLocal = ordenSnapshot.data();
 
-    // 6. Comprobar que la orden consultada sea la que creamos
+    // 7. Comprobar que coincidan ambas órdenes
     if (ordenLocal.mercadoPago?.orderId !== ordenMP.id) {
       console.error('No coincide el ID de la orden de Mercado Pago');
 
@@ -108,7 +105,7 @@ export const recibirNotificacionMP = async (req, res) => {
       });
     }
 
-    // 7. Comprobar si el pago está acreditado
+    // 8. Comprobar que el pago esté acreditado
     const pagos = ordenMP.transactions?.payments || [];
 
     const pagoAcreditado =
@@ -120,24 +117,23 @@ export const recibirNotificacionMP = async (req, res) => {
           pago.status_detail === 'accredited'
       );
 
-    // 8. Preparar actualización de los datos de Mercado Pago
+    // 9. Preparar actualización de Firestore
     const actualizacion = {
       'mercadoPago.estadoMP': ordenMP.status,
       'mercadoPago.statusDetail': ordenMP.status_detail || null,
       'mercadoPago.actualizadoEn': FieldValue.serverTimestamp()
     };
 
-    // 9. Marcar como pagada únicamente si MP confirma la acreditación
-    // Nunca volver a cambiar una orden pagada a pendiente.
+    // Solo marcar como pagada si Mercado Pago confirma la acreditación
     if (pagoAcreditado && ordenLocal.estado !== 'pagada') {
       actualizacion.estado = 'pagada';
     }
 
-    // 10. Guardar los cambios en Firestore
+    // 10. Guardar los cambios
     await ordenRef.update(actualizacion);
 
     console.log(
-      `Webhook procesado. Orden: ${referencia}. Estado MP: ${ordenMP.status}`
+      `Webhook procesado correctamente. Orden: ${referencia}. Estado: ${ordenMP.status}`
     );
 
     return res.status(200).json({
@@ -145,7 +141,6 @@ export const recibirNotificacionMP = async (req, res) => {
     });
 
   } catch (error) {
-    // Firma inválida
     if (error instanceof InvalidWebhookSignatureError) {
       console.error('Firma de notificación inválida');
 
@@ -154,10 +149,7 @@ export const recibirNotificacionMP = async (req, res) => {
       });
     }
 
-    console.error(
-      'Error al procesar webhook:',
-      error.message
-    );
+    console.error('Error al procesar webhook:', error.message);
 
     return res.status(500).json({
       error: 'No se pudo procesar la notificación'
