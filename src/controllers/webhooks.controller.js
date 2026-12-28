@@ -1,53 +1,50 @@
 
 import {
-  Order,
   WebhookSignatureValidator,
   InvalidWebhookSignatureError
 } from 'mercadopago';
 
-import client from '../config/mercadopago.js';
 import { adminDb } from '../config/firebase-admin.js';
 import { FieldValue } from 'firebase-admin/firestore';
 
-const orderClient = new Order(client);
-
 export const recibirNotificacionMP = async (req, res) => {
   try {
-    // 1. Identificar el tipo de notificación y la orden.
+    // 1. Identificar la notificación.
     const tipo = req.body?.type || req.query?.type;
+    const accion = req.body?.action;
 
-    const dataId =
-      req.query?.['data.id'] ||
-      req.body?.data?.id;
-
-    // Ignorar notificaciones que no correspondan a Orders.
-    if (tipo && tipo !== 'order') {
+    if (
+      (tipo && tipo !== 'order') ||
+      (accion && !accion.startsWith('order.'))
+    ) {
       return res.sendStatus(200);
     }
 
+    // 2. Mercado Pago envía data.id como parámetro de consulta.
+    const dataId = req.query?.['data.id'];
+
     if (!dataId) {
-      console.warn('Notificación recibida sin ID de orden');
+      console.warn('Webhook recibido sin data.id');
       return res.sendStatus(400);
     }
 
-    // 2. Obtener la clave secreta del webhook.
+    // 3. Obtener la clave secreta.
     const secret = process.env.MERCADOPAGO_WEBHOOK_SECRET;
 
     if (!secret) {
-      console.error('Falta configurar MERCADOPAGO_WEBHOOK_SECRET');
+      console.error('Falta MERCADOPAGO_WEBHOOK_SECRET');
       return res.sendStatus(500);
     }
 
-    // 3. Obtener encabezados de seguridad.
+    // 4. Validar la firma.
     const xSignature = req.headers['x-signature'];
     const xRequestId = req.headers['x-request-id'];
 
     if (!xSignature || !xRequestId) {
-      console.warn('Faltan encabezados de validación');
+      console.warn('Faltan encabezados de firma');
       return res.sendStatus(400);
     }
 
-    // 4. Validar firma de Mercado Pago.
     try {
       WebhookSignatureValidator.validate({
         xSignature,
@@ -57,101 +54,105 @@ export const recibirNotificacionMP = async (req, res) => {
       });
     } catch (error) {
       if (error instanceof InvalidWebhookSignatureError) {
-        console.error('Firma de notificación inválida');
+        console.error('Firma de webhook inválida');
         return res.sendStatus(401);
       }
 
       throw error;
     }
 
-    // 5. Consultar la orden directamente en Mercado Pago.
-    const ordenMP = await orderClient.get({
-      id: String(dataId)
-    });
+    // 5. Utilizar los datos de la notificación validada.
+    const datosOrden = req.body?.data;
 
-    if (!ordenMP?.id || !ordenMP?.external_reference) {
-      console.error(
-        'La orden de Mercado Pago no tiene los datos esperados'
-      );
-      return res.sendStatus(422);
+    if (
+      !datosOrden?.id ||
+      String(datosOrden.id) !== String(dataId)
+    ) {
+      console.error('El ID del cuerpo no coincide con data.id');
+      return res.sendStatus(400);
     }
 
-    // 6. Recuperar nuestra orden de Firestore.
-    const referencia = String(ordenMP.external_reference);
+    const estadoMP = datosOrden.status;
+    const detalleMP = datosOrden.status_detail || null;
 
-    const ordenRef = adminDb
-      .collection('ordenes')
-      .doc(referencia);
+    if (!estadoMP) {
+      console.warn('Notificación sin estado de orden');
+      return res.sendStatus(200);
+    }
 
-    const ordenSnapshot = await ordenRef.get();
+    // 6. Localizar nuestra orden en Firestore.
+    const ordenesCollection = adminDb.collection('ordenes');
 
-    if (!ordenSnapshot.exists) {
-      console.error('No existe la orden en Firestore:', referencia);
+    let ordenSnapshot;
+
+    const referencia = datosOrden.external_reference;
+
+    if (referencia) {
+      ordenSnapshot = await ordenesCollection.doc(
+        String(referencia)
+      ).get();
+    }
+
+    // Alternativa: buscar por ID de orden de Mercado Pago.
+    if (!ordenSnapshot?.exists) {
+      const resultado = await ordenesCollection
+        .where('mercadoPago.orderId', '==', String(dataId))
+        .limit(1)
+        .get();
+
+      if (!resultado.empty) {
+        ordenSnapshot = resultado.docs[0];
+      }
+    }
+
+    if (!ordenSnapshot?.exists) {
+      console.error('No se encontró la orden en Firestore:', dataId);
       return res.sendStatus(404);
     }
 
     const ordenLocal = ordenSnapshot.data();
 
-    // 7. Comprobar que ambas órdenes coincidan.
+    // 7. Verificar que coincidan los identificadores.
     if (
       String(ordenLocal.mercadoPago?.orderId) !==
-      String(ordenMP.id)
+      String(dataId)
     ) {
-      console.error(
-        'No coincide el ID de la orden de Mercado Pago'
-      );
-
+      console.error('No coincide el ID de Mercado Pago');
       return res.sendStatus(409);
     }
 
-    // 8. Determinar el estado real informado por Mercado Pago.
-    const estadoMP = ordenMP.status || 'unknown';
-    const detalleMP = ordenMP.status_detail || null;
-
-    // Verificar también la transacción de pago.
-    const pagos = ordenMP.transactions?.payments || [];
-
-    const pagoAcreditado =
-      estadoMP === 'processed' &&
-      detalleMP === 'accredited' &&
-      pagos.some(
-        (pago) =>
-          pago.status === 'processed' &&
-          pago.status_detail === 'accredited'
-      );
-
-    const pagoCancelado = estadoMP === 'canceled';
-
-    // 9. Preparar actualización de Firestore.
+    // 8. Preparar actualización.
     const actualizacion = {
       'mercadoPago.estado': estadoMP,
       'mercadoPago.estadoMP': estadoMP,
       'mercadoPago.statusDetail': detalleMP,
-      'mercadoPago.actualizadoEn':
-        FieldValue.serverTimestamp(),
+      'mercadoPago.actualizadoEn': FieldValue.serverTimestamp(),
       actualizadoEn: FieldValue.serverTimestamp()
     };
 
-    // Una orden pagada nunca vuelve a un estado anterior.
+    // 9. Actualizar el estado interno.
     if (ordenLocal.estado === 'pagada') {
-      // Mantener el estado interno pagado.
       actualizacion.estado = 'pagada';
 
-    } else if (pagoAcreditado) {
+    } else if (
+      estadoMP === 'processed' &&
+      detalleMP === 'accredited'
+    ) {
       actualizacion.estado = 'pagada';
+
       actualizacion['mercadoPago.fechaAcreditacion'] =
         FieldValue.serverTimestamp();
 
-    } else if (pagoCancelado) {
+    } else if (estadoMP === 'canceled') {
       actualizacion.estado = 'cancelada';
     }
 
-    // 10. Guardar los cambios.
-    await ordenRef.update(actualizacion);
+    // 10. Guardar en Firestore.
+    await ordenSnapshot.ref.update(actualizacion);
 
     console.log('Webhook procesado correctamente:', {
-      ordenFirestore: referencia,
-      ordenMercadoPago: ordenMP.id,
+      ordenFirestore: ordenSnapshot.id,
+      ordenMercadoPago: dataId,
       estadoMP,
       detalleMP,
       estadoInterno: actualizacion.estado || ordenLocal.estado
@@ -160,10 +161,10 @@ export const recibirNotificacionMP = async (req, res) => {
     return res.sendStatus(200);
 
   } catch (error) {
-    console.error(
-      'Error al procesar webhook de Mercado Pago:',
-      error.message
-    );
+    console.error('Error procesando webhook:', {
+      nombre: error.name,
+      mensaje: error.message
+    });
 
     return res.sendStatus(500);
   }
