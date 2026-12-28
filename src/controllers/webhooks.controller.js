@@ -7,9 +7,12 @@ import { FieldValue } from 'firebase-admin/firestore';
 
 const orderClient = new Order(client);
 
+// =====================================================
+// WEBHOOK MERCADO PAGO
+// =====================================================
+
 export const recibirNotificacionMP = async (req, res) => {
   try {
-    // 1. Identificar la orden notificada.
     const dataId =
       req.query?.['data.id'] ||
       req.body?.data?.id;
@@ -21,13 +24,10 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const orderId = String(dataId);
 
-    // 2. Consultar la orden directamente a Mercado Pago.
-    // No dependemos de la firma del webhook para confirmar el pago.
-    const respuestaMP = await orderClient.get({
+    // Consultar directamente a Mercado Pago.
+    const ordenMP = await orderClient.get({
       id: orderId
     });
-
-    const ordenMP = respuestaMP;
 
     if (!ordenMP?.id || String(ordenMP.id) !== orderId) {
       console.error('La API de Mercado Pago devolvió otro ID');
@@ -41,8 +41,7 @@ export const recibirNotificacionMP = async (req, res) => {
       referenciaExterna: ordenMP.external_reference
     });
 
-    // 3. Buscar nuestra orden usando la referencia devuelta
-    // por la API autenticada de Mercado Pago.
+    // Buscar la orden local.
     const referencia = ordenMP.external_reference;
 
     if (!referencia) {
@@ -62,20 +61,15 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const ordenLocal = ordenFirestore.data();
 
-    // 4. Comprobar que la orden de Mercado Pago corresponde
-    // a la orden guardada en nuestro sistema.
+    // Verificar correspondencia de identificadores.
     if (
       String(ordenLocal.mercadoPago?.orderId) !== orderId
     ) {
-      console.error('No coincide el ID de orden guardado en Firestore', {
-        firestore: ordenLocal.mercadoPago?.orderId,
-        mercadoPago: orderId
-      });
+      console.error('No coincide el ID de orden guardado en Firestore');
 
       return res.sendStatus(409);
     }
 
-    // 5. Preparar actualización.
     const estadoMP = ordenMP.status;
     const detalleMP = ordenMP.status_detail || null;
 
@@ -87,8 +81,7 @@ export const recibirNotificacionMP = async (req, res) => {
       actualizadoEn: FieldValue.serverTimestamp()
     };
 
-    // 6. Marcar pagada únicamente cuando Mercado Pago
-    // confirma que la orden fue procesada y acreditada.
+    // Comprobar acreditación.
     const pagos = ordenMP.transactions?.payments || [];
 
     const pagoAcreditado =
@@ -112,7 +105,7 @@ export const recibirNotificacionMP = async (req, res) => {
       actualizacion.estado = 'cancelada';
     }
 
-    // 7. Guardar los datos verificados.
+    // Actualizar Firestore.
     await ordenFirestore.ref.update(actualizacion);
 
     console.log('WEBHOOK PROCESADO CORRECTAMENTE:', {
@@ -134,5 +127,50 @@ export const recibirNotificacionMP = async (req, res) => {
     });
 
     return res.sendStatus(500);
+  }
+};
+
+
+// =====================================================
+// DIAGNÓSTICO TEMPORAL DE ORDEN EXISTENTE
+// No modifica Firestore ni genera pagos.
+// =====================================================
+
+export const diagnosticarOrdenMP = async (req, res) => {
+  try {
+    const orderId = 'ORDTST01MAYQ28W2F7N8VVA6RR9BFSNT';
+
+    const respuesta = await orderClient.get({
+      id: orderId
+    });
+
+    console.log('DIAGNÓSTICO DE CONSULTA MP:', {
+      id: respuesta.id,
+      status: respuesta.status,
+      status_detail: respuesta.status_detail,
+      external_reference: respuesta.external_reference
+    });
+
+    return res.status(200).json({
+      consultaExitosa: true,
+      id: respuesta.id,
+      status: respuesta.status,
+      status_detail: respuesta.status_detail,
+      external_reference: respuesta.external_reference,
+      transactions: respuesta.transactions
+    });
+
+  } catch (error) {
+    console.error('ERROR DIAGNÓSTICO MP:', {
+      nombre: error.name,
+      mensaje: error.message,
+      status: error.status
+    });
+
+    return res.status(500).json({
+      consultaExitosa: false,
+      error: error.message,
+      status: error.status
+    });
   }
 };

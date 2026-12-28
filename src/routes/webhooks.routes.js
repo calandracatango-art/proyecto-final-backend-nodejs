@@ -1,9 +1,15 @@
 
 import { Router } from 'express';
-import { recibirNotificacionMP } from '../controllers/webhooks.controller.js';
+
+import {
+  recibirNotificacionMP,
+  diagnosticarOrdenMP
+} from '../controllers/webhooks.controller.js';
 
 const router = Router();
 
 router.post('/mercadopago', recibirNotificacionMP);
+
+router.get('/diagnostico-orden', diagnosticarOrdenMP);
 
 export default router;
