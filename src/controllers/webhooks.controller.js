@@ -10,6 +10,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 
 export const recibirNotificacionMP = async (req, res) => {
   try {
+    // 1. Identificar la notificación.
     const tipo = req.body?.type || req.query?.type;
     const accion = req.body?.action;
 
@@ -27,6 +28,7 @@ export const recibirNotificacionMP = async (req, res) => {
       return res.sendStatus(400);
     }
 
+    // 2. Obtener el secreto.
     const secret = process.env.MERCADOPAGO_WEBHOOK_SECRET;
 
     if (!secret) {
@@ -34,6 +36,7 @@ export const recibirNotificacionMP = async (req, res) => {
       return res.sendStatus(500);
     }
 
+    // 3. Obtener los encabezados.
     const xSignature = req.headers['x-signature'];
     const xRequestId = req.headers['x-request-id'];
 
@@ -42,10 +45,14 @@ export const recibirNotificacionMP = async (req, res) => {
         tieneSignature: Boolean(xSignature),
         tieneRequestId: Boolean(xRequestId)
       });
+
       return res.sendStatus(400);
     }
 
-    // Diagnóstico independiente de la firma.
+    // 4. Normalizar el ID para validar la firma.
+    const dataIdFirma = String(dataId).toLowerCase();
+    const secretoLimpio = secret.trim();
+
     const partes = Object.fromEntries(
       String(xSignature)
         .split(',')
@@ -55,15 +62,20 @@ export const recibirNotificacionMP = async (req, res) => {
     const ts = partes.ts;
     const v1 = partes.v1;
 
-    const manifest =
-      `id:${String(dataId)};request-id:${xRequestId};ts:${ts};`;
+    if (!ts || !v1) {
+      console.error('Formato de firma incompleto');
+      return res.sendStatus(401);
+    }
 
-    const firmaCalculada = createHmac('sha256', secret)
+    // 5. Diagnóstico manual HMAC-SHA256.
+    const manifest =
+      `id:${dataIdFirma};request-id:${xRequestId};ts:${ts};`;
+
+    const firmaCalculada = createHmac('sha256', secretoLimpio)
       .update(manifest)
       .digest('hex');
 
     const firmaRecibidaValida =
-      typeof v1 === 'string' &&
       /^[a-f0-9]{64}$/i.test(v1);
 
     const coincideFirma =
@@ -79,17 +91,20 @@ export const recibirNotificacionMP = async (req, res) => {
       tieneTimestamp: Boolean(ts),
       tieneV1: Boolean(v1),
       firmaRecibidaValida,
-      coincideFirma
+      coincideFirma,
+      idNormalizado: dataIdFirma !== String(dataId),
+      secretoConEspaciosExternos: secretoLimpio !== secret
     });
 
-    // Validación oficial del SDK.
+    // 6. Validación oficial del SDK.
     try {
       WebhookSignatureValidator.validate({
         xSignature,
         xRequestId,
-        dataId: String(dataId),
-        secret
+        dataId: dataIdFirma,
+        secret: secretoLimpio
       });
+
     } catch (error) {
       console.error('ERROR DE VALIDACIÓN MP:', {
         nombre: error.name,
@@ -104,6 +119,7 @@ export const recibirNotificacionMP = async (req, res) => {
       throw error;
     }
 
+    // 7. Procesar los datos de la orden.
     const datosOrden = req.body?.data;
 
     if (
@@ -122,6 +138,7 @@ export const recibirNotificacionMP = async (req, res) => {
       return res.sendStatus(200);
     }
 
+    // 8. Buscar la orden en Firestore.
     const ordenesCollection = adminDb.collection('ordenes');
 
     let ordenSnapshot;
@@ -151,6 +168,7 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const ordenLocal = ordenSnapshot.data();
 
+    // 9. Verificar el identificador original.
     if (
       String(ordenLocal.mercadoPago?.orderId) !==
       String(dataId)
@@ -159,6 +177,7 @@ export const recibirNotificacionMP = async (req, res) => {
       return res.sendStatus(409);
     }
 
+    // 10. Preparar actualización.
     const actualizacion = {
       'mercadoPago.estado': estadoMP,
       'mercadoPago.estadoMP': estadoMP,
@@ -169,17 +188,21 @@ export const recibirNotificacionMP = async (req, res) => {
 
     if (ordenLocal.estado === 'pagada') {
       actualizacion.estado = 'pagada';
+
     } else if (
       estadoMP === 'processed' &&
       detalleMP === 'accredited'
     ) {
       actualizacion.estado = 'pagada';
+
       actualizacion['mercadoPago.fechaAcreditacion'] =
         FieldValue.serverTimestamp();
+
     } else if (estadoMP === 'canceled') {
       actualizacion.estado = 'cancelada';
     }
 
+    // 11. Guardar en Firestore.
     await ordenSnapshot.ref.update(actualizacion);
 
     console.log('Webhook procesado correctamente:', {
