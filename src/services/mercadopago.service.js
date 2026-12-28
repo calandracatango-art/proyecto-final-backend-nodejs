@@ -28,9 +28,18 @@ export const crearOrdenPagoMP = async (orden) => {
 
         config: {
           online: {
-            success_url: 'https://radiant-cendol-5ba04e.netlify.app/pago/exito',
-            failure_url: 'https://radiant-cendol-5ba04e.netlify.app/pago/error',
-            pending_url: 'https://radiant-cendol-5ba04e.netlify.app/pago/pendiente',
+            callback_url:
+              'https://radiant-cendol-5ba04e.netlify.app/cursos',
+
+            success_url:
+              'https://radiant-cendol-5ba04e.netlify.app/pago/exito',
+
+            failure_url:
+              'https://radiant-cendol-5ba04e.netlify.app/pago/error',
+
+            pending_url:
+              'https://radiant-cendol-5ba04e.netlify.app/pago/pendiente',
+
             auto_return: 'approved'
           }
         }
