@@ -46,7 +46,7 @@ export const recibirNotificacionMP = async (req, res) => {
       WebhookSignatureValidator.validate({
         xSignature,
         xRequestId,
-        dataId,
+        dataId: dataId.toLowerCase(),
         secret,
         toleranceSeconds: 300
       });
