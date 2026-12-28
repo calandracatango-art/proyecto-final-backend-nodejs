@@ -24,34 +24,26 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const orderId = String(dataId);
 
-    // Consultar directamente a Mercado Pago.
+    // Consultar directamente la orden en Mercado Pago.
     const ordenMP = await orderClient.get({
       id: orderId
     });
 
-    if (!ordenMP?.id || String(ordenMP.id) !== orderId) {
-      console.error('La API de Mercado Pago devolvió otro ID');
+    if (
+      !ordenMP?.id ||
+      String(ordenMP.id) !== orderId ||
+      !ordenMP.external_reference
+    ) {
+      console.error('Datos de orden inválidos devueltos por MP');
       return res.sendStatus(409);
     }
 
-    console.log('ORDEN CONSULTADA DIRECTAMENTE A MP:', {
-      orderId: ordenMP.id,
-      estado: ordenMP.status,
-      detalle: ordenMP.status_detail,
-      referenciaExterna: ordenMP.external_reference
-    });
+    const referencia = String(ordenMP.external_reference);
 
-    // Buscar la orden local.
-    const referencia = ordenMP.external_reference;
-
-    if (!referencia) {
-      console.error('La orden de Mercado Pago no tiene external_reference');
-      return res.sendStatus(400);
-    }
-
+    // Buscar la orden en Firestore.
     const ordenFirestore = await adminDb
       .collection('ordenes')
-      .doc(String(referencia))
+      .doc(referencia)
       .get();
 
     if (!ordenFirestore.exists) {
@@ -61,27 +53,16 @@ export const recibirNotificacionMP = async (req, res) => {
 
     const ordenLocal = ordenFirestore.data();
 
-    // Verificar correspondencia de identificadores.
+    // Verificar que los identificadores coincidan.
     if (
       String(ordenLocal.mercadoPago?.orderId) !== orderId
     ) {
-      console.error('No coincide el ID de orden guardado en Firestore');
-
+      console.error('No coincide el ID de Mercado Pago con Firestore');
       return res.sendStatus(409);
     }
 
     const estadoMP = ordenMP.status;
     const detalleMP = ordenMP.status_detail || null;
-
-    const actualizacion = {
-      'mercadoPago.estado': estadoMP,
-      'mercadoPago.estadoMP': estadoMP,
-      'mercadoPago.statusDetail': detalleMP,
-      'mercadoPago.actualizadoEn': FieldValue.serverTimestamp(),
-      actualizadoEn: FieldValue.serverTimestamp()
-    };
-
-    // Comprobar acreditación.
     const pagos = ordenMP.transactions?.payments || [];
 
     const pagoAcreditado =
@@ -95,9 +76,16 @@ export const recibirNotificacionMP = async (req, res) => {
         )
       );
 
+    const actualizacion = {
+      'mercadoPago.estado': estadoMP,
+      'mercadoPago.estadoMP': estadoMP,
+      'mercadoPago.statusDetail': detalleMP,
+      'mercadoPago.actualizadoEn': FieldValue.serverTimestamp(),
+      actualizadoEn: FieldValue.serverTimestamp()
+    };
+
     if (pagoAcreditado) {
       actualizacion.estado = 'pagada';
-
       actualizacion['mercadoPago.fechaAcreditacion'] =
         FieldValue.serverTimestamp();
 
@@ -105,11 +93,10 @@ export const recibirNotificacionMP = async (req, res) => {
       actualizacion.estado = 'cancelada';
     }
 
-    // Actualizar Firestore.
     await ordenFirestore.ref.update(actualizacion);
 
     console.log('WEBHOOK PROCESADO CORRECTAMENTE:', {
-      ordenFirestore: ordenFirestore.id,
+      ordenFirestore: referencia,
       ordenMercadoPago: orderId,
       estadoMP,
       detalleMP,
@@ -120,7 +107,7 @@ export const recibirNotificacionMP = async (req, res) => {
     return res.sendStatus(200);
 
   } catch (error) {
-    console.error('ERROR CONSULTANDO O PROCESANDO ORDEN MP:', {
+    console.error('ERROR PROCESANDO WEBHOOK:', {
       nombre: error.name,
       mensaje: error.message,
       status: error.status
@@ -132,45 +119,114 @@ export const recibirNotificacionMP = async (req, res) => {
 
 
 // =====================================================
-// DIAGNÓSTICO TEMPORAL DE ORDEN EXISTENTE
-// No modifica Firestore ni genera pagos.
+// DIAGNÓSTICO Y RECONCILIACIÓN DE ORDEN EXISTENTE
 // =====================================================
 
 export const diagnosticarOrdenMP = async (req, res) => {
   try {
+    // Orden que ya fue pagada y acreditada.
     const orderId = 'ORDTST01MAYQ28W2F7N8VVA6RR9BFSNT';
 
-    const respuesta = await orderClient.get({
+    // Consultar directamente Mercado Pago.
+    const ordenMP = await orderClient.get({
       id: orderId
     });
 
-    console.log('DIAGNÓSTICO DE CONSULTA MP:', {
-      id: respuesta.id,
-      status: respuesta.status,
-      status_detail: respuesta.status_detail,
-      external_reference: respuesta.external_reference
+    if (
+      !ordenMP?.id ||
+      String(ordenMP.id) !== orderId ||
+      !ordenMP.external_reference
+    ) {
+      return res.status(409).json({
+        actualizado: false,
+        mensaje: 'Los datos de Mercado Pago no coinciden.'
+      });
+    }
+
+    const referencia = String(ordenMP.external_reference);
+
+    // Buscar la orden existente en Firestore.
+    const ordenFirestore = await adminDb
+      .collection('ordenes')
+      .doc(referencia)
+      .get();
+
+    if (!ordenFirestore.exists) {
+      return res.status(404).json({
+        actualizado: false,
+        mensaje: 'No se encontró la orden en Firestore.'
+      });
+    }
+
+    const ordenLocal = ordenFirestore.data();
+
+    // Comprobar correspondencia de IDs.
+    if (
+      String(ordenLocal.mercadoPago?.orderId) !== orderId
+    ) {
+      return res.status(409).json({
+        actualizado: false,
+        mensaje: 'El ID de Mercado Pago no coincide con Firestore.'
+      });
+    }
+
+    const pagos = ordenMP.transactions?.payments || [];
+
+    const pagoAcreditado =
+      ordenMP.status === 'processed' &&
+      (
+        ordenMP.status_detail === 'accredited' ||
+        pagos.some(
+          pago =>
+            pago.status === 'processed' &&
+            pago.status_detail === 'accredited'
+        )
+      );
+
+    if (!pagoAcreditado) {
+      return res.status(409).json({
+        actualizado: false,
+        mensaje: 'Mercado Pago no confirma el pago acreditado.'
+      });
+    }
+
+    // Actualizar Firestore.
+    await ordenFirestore.ref.update({
+      estado: 'pagada',
+      'mercadoPago.estado': ordenMP.status,
+      'mercadoPago.estadoMP': ordenMP.status,
+      'mercadoPago.statusDetail': ordenMP.status_detail,
+      'mercadoPago.fechaAcreditacion':
+        FieldValue.serverTimestamp(),
+      'mercadoPago.actualizadoEn':
+        FieldValue.serverTimestamp(),
+      actualizadoEn: FieldValue.serverTimestamp()
+    });
+
+    console.log('ORDEN RECONCILIADA CORRECTAMENTE:', {
+      ordenFirestore: referencia,
+      ordenMercadoPago: orderId,
+      estado: 'pagada'
     });
 
     return res.status(200).json({
-      consultaExitosa: true,
-      id: respuesta.id,
-      status: respuesta.status,
-      status_detail: respuesta.status_detail,
-      external_reference: respuesta.external_reference,
-      transactions: respuesta.transactions
+      actualizado: true,
+      estado: 'pagada',
+      ordenFirestore: referencia,
+      ordenMercadoPago: orderId,
+      importe: pagos[0]?.paid_amount
     });
 
   } catch (error) {
-    console.error('ERROR DIAGNÓSTICO MP:', {
+    console.error('ERROR AL RECONCILIAR ORDEN:', {
       nombre: error.name,
       mensaje: error.message,
       status: error.status
     });
 
     return res.status(500).json({
-      consultaExitosa: false,
-      error: error.message,
-      status: error.status
+      actualizado: false,
+      error: error.message
     });
   }
 };
