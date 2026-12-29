@@ -1,3 +1,4 @@
+
 // Cargar variables de entorno antes de las demás importaciones
 import 'dotenv/config';
 
@@ -11,6 +12,7 @@ import servicesRoutes from './src/routes/services.routes.js';
 import ordersRoutes from './src/routes/orders.routes.js';
 import teamRoutes from './src/routes/team.routes.js';
 import webhooksRoutes from './src/routes/webhooks.routes.js';
+import agendaRoutes from './src/routes/agenda.routes.js';
 
 // Inicializar Express
 const app = express();
@@ -32,6 +34,7 @@ app.use('/api/products', productsRoutes);
 app.use('/api/services', servicesRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/webhooks', webhooksRoutes);
+app.use('/api/agenda', agendaRoutes);
 app.use('/auth', authRoutes);
 app.use('/api/team', teamRoutes);
 
